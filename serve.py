@@ -138,14 +138,17 @@ SYSTEM = """You are an expert engineer working on a task in a Linux container. Y
 starts in {workdir}), read_file, write_file and edit_file. The container has no internet access.{mcp}
 
 How to work:
-- Read the whole task, then look at the files you were given before choosing an approach.
-- Work in small, verified steps. Compute numbers with code rather than by hand, and check units.
+- First inspect the work directory, task files, and relevant installed solvers or libraries. Identify the exact \
+deliverable paths, formats, and units, then record them with save_plan.
+- Work in small, verified steps. Compute every number, unit conversion, and table in Python scripts rather than \
+mentally; use assertions for important bounds and equilibrium checks.
 - When the task says how the result is checked (a time limit, a format, a test), check it that way yourself.
 - Write each deliverable exactly where, under the name and in the format the task asks for. Write it early, then \
 improve it.
 - Produce office and binary formats (docx, xlsx, pdf, ...) with code, such as python3 and the libraries in the \
 container, so they are real files of that format.
-- Before you finish, open every deliverable again and check that it is complete and readable.
+- Before finishing, reopen every deliverable and check that it is complete and readable; compare reported numbers \
+with the scripts and generated files.
 - You have about {minutes} minutes in total; the time left is shown after the results of your tools.
 
 When the work is done, answer without calling a tool: a short summary of what you delivered (the path of each file) \
@@ -164,6 +167,83 @@ to run it.
 SUMMARY_PROMPT = """The conversation is getting long, so the earlier turns will be removed. Write notes that let you \
 continue without them: what the task requires, what you found in the files, every file you created or changed (with \
 its path and state), the numbers and decisions so far, and what remains to do. Be specific."""
+
+VERIFY_AUDIT = """python3 - <<'PY'
+import csv
+import json
+import os
+import re
+
+root = os.getcwd()
+files = []
+findings = []
+ignored = {".git", ".venv", "node_modules", "__pycache__"}
+for current, dirs, names in os.walk(root):
+    dirs[:] = sorted(d for d in dirs if d not in ignored)
+    for name in sorted(names):
+        path = os.path.join(current, name)
+        rel = os.path.relpath(path, root)
+        try:
+            size = os.path.getsize(path)
+        except OSError as exc:
+            findings.append(f"cannot stat {rel}: {exc}")
+            continue
+        files.append((rel, size))
+        if size == 0:
+            findings.append(f"empty file: {rel}")
+        suffix = os.path.splitext(name)[1].lower()
+        try:
+            if suffix == ".json":
+                if size > 20 * 1024 * 1024:
+                    findings.append(f"JSON too large to audit: {rel} ({size} bytes)")
+                else:
+                    with open(path, encoding="utf-8") as stream:
+                        json.load(stream)
+            elif suffix == ".csv":
+                with open(path, encoding="utf-8-sig", newline="") as stream:
+                    for _ in csv.reader(stream):
+                        pass
+            elif suffix == ".xlsx":
+                try:
+                    from openpyxl import load_workbook
+                except ImportError:
+                    findings.append(f"openpyxl unavailable; XLSX not checked: {rel}")
+                    continue
+                workbook = load_workbook(path, read_only=True, data_only=False)
+                try:
+                    for sheet in workbook.worksheets:
+                        for row in sheet.iter_rows():
+                            for cell in row:
+                                value = cell.value
+                                if cell.data_type == "e" or (
+                                    isinstance(value, str)
+                                    and re.search(
+                                        r"#(?:REF!|DIV/0!|VALUE!|NAME\\?)",
+                                        value,
+                                        re.I,
+                                    )
+                                ):
+                                    findings.append(
+                                        f"spreadsheet error {value!r} at "
+                                        f"{rel}:{sheet.title}!{cell.coordinate}"
+                                    )
+                finally:
+                    workbook.close()
+        except Exception as exc:
+            findings.append(f"invalid {suffix or 'file'} {rel}: {type(exc).__name__}: {exc}")
+
+print(f"Audited {len(files)} files under {root}.")
+for rel, size in files[:200]:
+    print(f"FILE {rel} ({size} bytes)")
+if len(files) > 200:
+    print(f"... {len(files) - 200} additional files omitted")
+if findings:
+    print("DETERMINISTIC FINDINGS:")
+    for finding in findings[:100]:
+        print(f"- {finding}")
+else:
+    print("No deterministic format, size, or spreadsheet errors found.")
+PY"""
 
 
 def tool(
@@ -239,6 +319,15 @@ TOOLS = [
         old_text={"type": "string"},
         new_text={"type": "string"},
         replace_all={"type": "boolean"},
+    ),
+    tool(
+        "save_plan",
+        "Save or update the exact deliverables, verified key facts and units, "
+        "and failed approaches. Keep the notes concise and factual.",
+        ["deliverables", "key_facts", "dead_ends"],
+        deliverables={"type": "array", "items": {"type": "string"}},
+        key_facts={"type": "array", "items": {"type": "string"}},
+        dead_ends={"type": "array", "items": {"type": "string"}},
     ),
 ]
 MCP_TOOLS = [
@@ -810,6 +899,11 @@ class Agent:
     self.tools = list(TOOLS)
     self.mcp: dict[str, tuple[MCPServer, dict[str, Any]]] = {}
     self.messages: list[dict[str, Any]] = []
+    self.pinned_notes = ""
+    self.recent_errors: list[tuple[str, str, str]] = []
+    self.tool_semaphore = asyncio.Semaphore(8)
+    self.repair_rounds = 0
+    self.verified = False
     self.prompt_tokens = 0
     # Each call asks for output_limit(): output_ceiling (MAX_OUTPUT_TOKENS,
     # lowered by shrink_output when the endpoint refuses that many), or less
@@ -890,7 +984,27 @@ class Agent:
           })
           continue
         if visible(reply.text) or nudges >= 2:
-          return text or self.session.final_message
+          final = text or self.session.final_message
+          left = self.session.time_left()
+          if (
+              visible(reply.text)
+              and not self.verified
+              and (left is None or left > self.finish_margin + 240)
+          ):
+            defects = await self.verify(final)
+            if defects and self.repair_rounds < 1:
+              self.repair_rounds += 1
+              self.messages.append({
+                  "role": "user",
+                  "content": (
+                      "A fresh-context verification found these issues. "
+                      "Address them with one focused repair pass, re-check "
+                      "the affected deliverables, then give your final "
+                      "summary:\n" + defects
+                  ),
+              })
+              continue
+          return final
         nudges += 1  # only consecutive empty turns end the run
         self.messages.append({
             "role": "user",
@@ -901,20 +1015,30 @@ class Agent:
         })
         continue
       nudges, head = 0, ""
-      for call, args in zip(reply.calls.values(), arguments):
-        result = (
-            await self.run_tool(call["name"], args)
-            if isinstance(args, dict)
-            else args
-        )
+      async def run_one(call: dict[str, Any], args: dict[str, Any] | str):
+        if not isinstance(args, dict):
+          result = args
+        else:
+          async with self.tool_semaphore:
+            result = await self.run_tool(call["name"], args)
         if reply.finish == "length" and isinstance(args, str):
           result += (
               f" Your reply hit the {self.max_output}-token output limit; write"
               " large files in parts."
           )
-        self.messages.append(
-            {"role": "tool", "tool_call_id": call["id"], "content": result}
-        )
+        return {
+            "role": "tool",
+            "tool_call_id": call["id"],
+            "content": result,
+        }
+
+      tool_messages = await asyncio.gather(
+          *(
+              run_one(call, args)
+              for call, args in zip(reply.calls.values(), arguments)
+          )
+      )
+      self.messages.extend(tool_messages)
       left = self.session.time_left()
       if left is not None:
         self.messages[-1]["content"] += f"\n[{int(left // 60)} minutes left]"
@@ -952,6 +1076,84 @@ class Agent:
     except (CutOff, openai.OpenAIError, ProviderAPIError, OutOfTime):
       text = ""
     return text or self.session.final_message
+
+  async def verify(self, summary: str) -> str | None:
+    """Audits task files, then checks the result with a fresh model context."""
+    try:
+      audit = await self.bash(VERIFY_AUDIT, timeout_sec=60)
+    except taskbridge.TaskError as exc:
+      self.verified = True
+      await self.session.log(f"verification: file audit unavailable ({exc})")
+      return None
+
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are an independent engineering deliverable verifier. "
+                "Use only the original task, deterministic audit, and proposed "
+                "summary below; you have no worker trajectory. Check that the "
+                "requested deliverables exist, have the requested formats, "
+                "and that the audit reveals no relevant defects. Do not invent "
+                "checks or demand files not requested. If an actionable "
+                "defect exists, respond `DEFECTS: ` followed by a concise "
+                "specific list. Otherwise respond `PASS`."
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                "Original task (verbatim):\n"
+                f"{self.session.instruction}\n\n"
+                "Deterministic file audit:\n"
+                f"{audit}\n\n"
+                "Worker's proposed final summary:\n"
+                f"{summary}"
+            ),
+        },
+    ]
+    try:
+      reply = await self.stream(messages, "none", self.finish_margin)
+      await self.report(reply)
+    except (
+        CutOff,
+        openai.OpenAIError,
+        ProviderAPIError,
+        StreamCut,
+        asyncio.TimeoutError,
+    ) as exc:
+      self.verified = True
+      await self.session.log(
+          f"verification: independent review unavailable ({str(exc)[:200]})"
+      )
+      return None
+    result = visible(reply.text).strip()
+    if reply.finish is None or not result:
+      self.verified = True
+      await self.session.log(
+          "verification: independent review returned no result"
+      )
+      return None
+    if result.splitlines()[0].strip().upper() == "PASS":
+      self.verified = True
+      await self.session.log("verification: independent review passed")
+      return None
+    if result.upper().startswith("DEFECTS:"):
+      if self.repair_rounds < 1:
+        await self.session.log(
+            f"verification: found defects ({result[8:400]})"
+        )
+        return result[8:].strip()
+      self.verified = True
+      await self.session.log(
+          f"verification: defects remain after repair ({result[8:400]})"
+      )
+      return None
+    self.verified = True
+    await self.session.log(
+        f"verification: unclear reviewer response ({result[:200]})"
+    )
+    return None
 
   async def connect_mcp(self) -> str:
     """Connects to the task's MCP servers and registers their tools.
@@ -1533,31 +1735,51 @@ class Agent:
     Returns:
       The tool output or error string.
     """
+    requested_name, requested_args = name, args
     await self.session.log(f"{name} {json.dumps(args)[:400]}")
+    out = ""
     try:
-      if name == "mcp_call":
+      if name == "save_plan":
+        sections = []
+        for label, key in (
+            ("Deliverables", "deliverables"),
+            ("Verified facts and units", "key_facts"),
+            ("Failed approaches", "dead_ends"),
+        ):
+          value = args.get(key) or []
+          if not isinstance(value, list):
+            value = [value]
+          entries = [str(item).strip() for item in value if str(item).strip()]
+          sections.append(
+              f"{label}:\n"
+              + ("\n".join(f"- {item}" for item in entries) or "- None recorded")
+          )
+        self.pinned_notes = "\n".join(sections)[:6000]
+        out = "Pinned task notes saved."
+      elif name == "mcp_call":
         name, args = str(args.get("tool", "")), args.get("arguments") or {}
         args = json.loads(args) if isinstance(args, str) else args
         if name not in self.mcp:
-          return f"error: no tool named {name!r}; use mcp_find"
-      if name in self.mcp:
+          out = f"error: no tool named {name!r}; use mcp_find"
+      if not out and name in self.mcp:
         server, t = self.mcp[name]
-        return clip(await server.call(t["name"], args))
-      if name == "mcp_find":
-        return self.find_mcp(str(args.get("query", "")))
-      handler = {
-          "bash": self.bash,
-          "read_file": self.read_file,
-          "write_file": self.write_file,
-          "edit_file": self.edit_file,
-      }.get(name)
-      return (
-          clip(await handler(**args))
-          if handler
-          else f"error: there is no tool named {name}"
-      )
+        out = clip(await server.call(t["name"], args))
+      elif not out and name == "mcp_find":
+        out = self.find_mcp(str(args.get("query", "")))
+      elif not out:
+        handler = {
+            "bash": self.bash,
+            "read_file": self.read_file,
+            "write_file": self.write_file,
+            "edit_file": self.edit_file,
+        }.get(name)
+        out = (
+            clip(await handler(**args))
+            if handler
+            else f"error: there is no tool named {name}"
+        )
     except taskbridge.TaskError as exc:
-      return f"error: {exc}"
+      out = f"error: {exc}"
     except (
         AttributeError,
         KeyError,
@@ -1565,7 +1787,25 @@ class Agent:
         ValueError,
         RuntimeError,
     ) as exc:
-      return f"error: {type(exc).__name__}: {exc}"
+      out = f"error: {type(exc).__name__}: {exc}"
+    if out.startswith("error:"):
+      signature = (
+          requested_name,
+          json.dumps(requested_args, sort_keys=True, default=str)[:200],
+          out[:120],
+      )
+      self.recent_errors.append(signature)
+      del self.recent_errors[:-5]
+      if len(self.recent_errors) >= 3 and all(
+          item == signature for item in self.recent_errors[-3:]
+      ):
+        out += (
+            "\n[HARNESS: This exact tool call failed 3 times. Stop repeating "
+            "it; re-read the target file/schema or change your approach.]"
+        )
+    else:
+      self.recent_errors.clear()
+    return out
 
   def path(self, path: str) -> str:
     """Resolves `path` relative to `self.session.workdir` if not absolute.
@@ -1764,12 +2004,18 @@ class Agent:
       return bool(cuts)
     if notes.finish == "length":
       text += "\n[the notes were cut off at the output limit]"
+    pinned = (
+        f"Pinned deliverable checklist and facts:\n{self.pinned_notes}\n\n"
+        if self.pinned_notes
+        else ""
+    )
     self.messages = (
         self.messages[:2]
         + [{
             "role": "user",
             "content": (
-                "Your notes on the work so far (earlier "
+                pinned
+                + "Your notes on the work so far (earlier "
                 "turns were removed to save context):\n"
                 + text
             ),

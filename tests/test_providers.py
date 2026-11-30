@@ -1,8 +1,20 @@
+import json
+import os
+import tempfile
 import unittest
+from unittest import mock
 
 import config
+import serve
 from providers.anthropic import _messages as anthropic_messages
 from providers.gemini import _contents as gemini_contents
+
+
+class FakeSession:
+  instruction = "Create report.txt."
+
+  async def log(self, message):
+    pass
 
 
 class ProviderConfigTest(unittest.TestCase):
@@ -21,6 +33,59 @@ class ProviderConfigTest(unittest.TestCase):
     self.assertEqual(
         config.provider_family("openai-compatible/model"), "openai"
     )
+
+  def test_openai_compatible_environment_key_precedes_local_key_file(self):
+    with tempfile.TemporaryDirectory() as directory:
+      key_file = os.path.join(directory, "key.json")
+      with open(key_file, "w", encoding="utf-8") as file:
+        json.dump({"NVIDIA_KEY": "file-key"}, file)
+      with mock.patch.dict(os.environ, {
+          "MODEL_API": "openai-compatible/model",
+          "PLE_LOCAL_KEYS_FILE": key_file,
+          "MODEL_API_KEY": "injected-key",
+      }, clear=True):
+        self.assertEqual(config.api_key("openai"), "injected-key")
+
+  def test_openai_compatible_uses_external_nvidia_key_file(self):
+    with tempfile.TemporaryDirectory() as directory:
+      key_file = os.path.join(directory, "key.json")
+      with open(key_file, "w", encoding="utf-8") as file:
+        json.dump({"NVIDIA_KEY": "file-key"}, file)
+      with mock.patch.dict(os.environ, {
+          "MODEL_API": "openai-compatible/model",
+          "PLE_LOCAL_KEYS_FILE": key_file,
+      }, clear=True):
+        self.assertEqual(config.api_key("openai"), "file-key")
+
+  def test_regular_openai_does_not_read_nvidia_key_file(self):
+    with mock.patch.dict(os.environ, {
+        "MODEL_API": "openai/model",
+        "PLE_LOCAL_KEYS_FILE": "missing-key-file.json",
+    }, clear=True):
+      self.assertEqual(config.api_key("openai"), "none")
+
+  def test_openai_compatible_uses_nvidia_url_when_local_key_exists(self):
+    with tempfile.TemporaryDirectory() as directory:
+      key_file = os.path.join(directory, "key.json")
+      with open(key_file, "w", encoding="utf-8") as file:
+        json.dump({"NVIDIA_KEY": "file-key"}, file)
+      with mock.patch.dict(os.environ, {
+          "MODEL_API": "openai-compatible/model",
+          "PLE_LOCAL_KEYS_FILE": key_file,
+      }, clear=True):
+        self.assertEqual(
+            config.base_url("openai"), "https://integrate.api.nvidia.com/v1"
+        )
+
+  def test_openai_compatible_url_environment_takes_precedence(self):
+    with mock.patch.dict(os.environ, {
+        "MODEL_API": "openai-compatible/model",
+        "MODEL_BASE_URL": "https://custom.example/v1",
+        "NVIDIA_BASE_URL": "https://nim.example/v1",
+    }, clear=True):
+      self.assertEqual(
+          config.base_url("openai"), "https://custom.example/v1"
+      )
 
 
 class NativeHistoryConversionTest(unittest.TestCase):
@@ -59,6 +124,62 @@ class NativeHistoryConversionTest(unittest.TestCase):
     self.assertEqual(
         contents[1]["parts"][0]["functionResponse"]["name"], "lookup"
     )
+
+
+class AgentToolStateTest(unittest.IsolatedAsyncioTestCase):
+  async def asyncSetUp(self):
+    self.agent = serve.Agent(FakeSession())
+
+  async def test_save_plan_keeps_notes_for_compaction(self):
+    result = await self.agent.run_tool("save_plan", {
+        "deliverables": ["report.pdf (SI units)"],
+        "key_facts": ["mass balance closes"],
+        "dead_ends": ["initial solver diverged"],
+    })
+    self.assertEqual(result, "Pinned task notes saved.")
+    self.assertIn("report.pdf (SI units)", self.agent.pinned_notes)
+    self.assertIn("mass balance closes", self.agent.pinned_notes)
+    self.assertIn("initial solver diverged", self.agent.pinned_notes)
+
+  async def test_repeated_identical_tool_errors_get_reset_hint(self):
+    call = {"name": "unknown_tool", "arguments": {}}
+    results = [await self.agent.run_tool(call["name"], call["arguments"])
+               for _ in range(3)]
+    self.assertTrue(results[0].startswith("error:"))
+    self.assertNotIn("HARNESS", results[1])
+    self.assertIn("HARNESS", results[2])
+
+  async def test_distinct_error_breaks_the_repetition_streak(self):
+    repeated = {"name": "unknown_tool", "arguments": {}}
+    different = {"name": "another_unknown_tool", "arguments": {}}
+    await self.agent.run_tool(repeated["name"], repeated["arguments"])
+    await self.agent.run_tool(repeated["name"], repeated["arguments"])
+    await self.agent.run_tool(different["name"], different["arguments"])
+    result = await self.agent.run_tool(repeated["name"], repeated["arguments"])
+    self.assertNotIn("HARNESS", result)
+    await self.agent.run_tool(repeated["name"], repeated["arguments"])
+    result = await self.agent.run_tool(repeated["name"], repeated["arguments"])
+    self.assertIn("HARNESS", result)
+
+  async def test_verifier_uses_fresh_context_and_reports_defects(self):
+    audit = mock.AsyncMock(return_value="audit output")
+    response = serve.Reply()
+    response.text = "DEFECTS: report.txt is missing."
+    response.finish = "stop"
+    stream = mock.AsyncMock(return_value=response)
+    self.agent.messages = [{"role": "assistant", "content": "worker history"}]
+    self.agent.bash = audit
+    self.agent.stream = stream
+
+    defects = await self.agent.verify("I created report.txt.")
+
+    self.assertEqual(defects, "report.txt is missing.")
+    self.assertFalse(self.agent.verified)
+    messages = stream.await_args.args[0]
+    self.assertEqual(len(messages), 2)
+    self.assertNotIn("worker history", str(messages))
+    self.assertIn("Create report.txt.", messages[1]["content"])
+    self.assertIn("audit output", messages[1]["content"])
 
 
 if __name__ == "__main__":
