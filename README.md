@@ -1,1 +1,71 @@
-# ple-Harness1
+# PLE custom OpenAI harness
+
+This repository starts from the PLE benchmark's `sample_submissions/custom-openai` harness. It keeps the proven agent loop, task tools, MCP support, context compaction, retries, and deadline handling, and adds a provider router for native Anthropic and Gemini APIs alongside the existing OpenAI-compatible client.
+
+```text
+serve.py                 WebSocket task entrypoint and agent orchestration
+taskbridge.py            PLE task protocol and container-tool transport
+config.py                Model/provider selection from kit environment values
+providers/
+  anthropic.py           Claude Messages API, signed-thinking replay, caching
+  gemini.py              Gemini generateContent, function tools and signatures
+  common.py              Shared provider response and error normalization
+submission.yaml          Competition model and container commands
+requirements.txt         OpenAI, Anthropic, Gemini SDKs and websockets
+```
+
+## Set up the benchmark
+
+Run evaluation in **WSL 2**, with both repositories stored in the Linux filesystem (for example, under `~/src`), not under `/mnt/c`. The PLE kit requires Docker, `uv`, Harbor 0.20.0 with WebSocket support, and access to its gated Hugging Face dev dataset.
+
+```bash
+mkdir -p ~/src
+cd ~/src
+git clone https://github.com/google-research/ple.git
+# Clone this submission repository here once it is pushed to your GitHub account.
+git clone <your-submission-repository-url> ple-custom-openai
+
+uv tool install harbor==0.20.0 --with websockets
+cd ~/src/ple
+```
+
+Accept access to [`google/physical-engineerings-last-exam`](https://huggingface.co/datasets/google/physical-engineerings-last-exam) and configure a Hugging Face read token if prompted. For `google-cloud` models, authenticate to Google Cloud and start the PLE model proxy as described in [`docs/models.md`](https://github.com/google-research/ple/blob/main/docs/models.md#running-google-cloud-models-on-your-machine). Put `MODEL_PROXY_URL`, `MODEL_PROXY_KEY`, and `HF_TOKEN` in an env file outside the submission repository (for example `~/src/local.env`); never commit credentials.
+
+The current `submission.yaml` selects `google-cloud/gpt-oss-120b`, which is eligible for competition submissions. To see the current supported model IDs, run `uv run python -m kit models` from the PLE repository. Local model identifiers such as `openai/<model>`, `anthropic/<model>`, `gemini/<model>`, and `openai-compatible/<model>` are useful for development, but only supported `google-cloud/<id>` models are eligible for submission.
+
+The kit passes model settings into the container; the harness does not read a repository `.env` file. Keep credentials in an external env file used with `--env-file`. To try another local provider, temporarily set its `model_api` in `submission.yaml` and use the matching key variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, or `MODEL_API_KEY` for OpenAI-compatible services). Restore a supported `google-cloud/<id>` entry before final evaluation. Do not commit keys or put them in `submission.yaml`.
+
+## Validate and iterate
+
+Set `ENTRY` to the path of this repository in WSL. Run these commands from `~/src/ple`:
+
+```bash
+ENTRY=~/src/ple-custom-openai
+uv run python -m kit validate "$ENTRY"
+uv run python -m kit check "$ENTRY" --env-file ~/src/local.env
+```
+
+`kit check` builds the entry, starts it in Docker, runs smoke checks (including cancellation), and checks its artifacts. Use `--rebuild` after changing build/install configuration. For build or runtime failures, inspect the kit's cache under `~/.cache/pele/`.
+
+The adapter is selected from `MODEL_API`: Anthropic-prefixed models and `google-cloud/claude-*` use Anthropic Messages; Gemini-prefixed models and `google-cloud/gemini-*` use Gemini's native API; OpenAI, OpenAI-compatible, and other Google Cloud models use the existing OpenAI Chat Completions/Responses path. Keep the provider's native key and base URL in the kit-provided environment. The native adapters preserve signed Claude thinking and Gemini thought signatures across tool turns, and normalize usage and retryable API errors for the shared agent loop.
+
+Then run one known task at a time before attempting the full set:
+
+```bash
+uv run python eval/run.py "$ENTRY" --env-file ~/src/local.env --tasks data-center-site-model
+uv run python eval/run.py "$ENTRY" --env-file ~/src/local.env --tasks engineers-estimate-check
+```
+
+The first is programmatically graded; the second is rubric-graded and needs a judge. Configure `JUDGE_BASE_URL`/`JUDGE_API_KEY` in the external env file, or use the model proxy as the judge. Re-grade judge failures without repeating agent work with `uv run python eval/run.py --regrade runs/<run-name> --env-file ~/src/local.env`.
+
+After representative tasks work, run the full dev set with `uv run python eval/run.py "$ENTRY" --env-file ~/src/local.env`. This can take substantial time and compute; `eval/README.md` documents resource requirements and options such as `--trials`. Check exported files with `uv run python -m kit artifacts "$ENTRY"` and optionally run offline grading with `uv run python eval/run.py --artifacts "$ENTRY" --env-file ~/src/local.env`.
+
+Commit the final harness and generated `artifacts/` together. Re-run `uv run python -m kit check "$ENTRY" --env-file ~/src/local.env`; only a clean check using a supported `google-cloud/<id>` model can report **ready to submit**.
+
+## Before changing the harness
+
+- Keep all API credentials out of `submission.yaml`, the repository, and generated artifacts. The sample `.gitignore` excludes `*.env`.
+- Preserve the protocol behavior in `taskbridge.py` and the `serve.py` completion/cancellation handling.
+- Stream model output, respect `limits.agent_timeout_sec`, and avoid retrying invalid (`400`) requests. The sample already implements streaming, retries, and context management.
+- Use only tools that execute inside the task container; provider-hosted tools are not allowed by the competition rules.
+- Read the current PLE [`evaluation guide`](https://github.com/google-research/ple/blob/main/eval/README.md), [`model guide`](https://github.com/google-research/ple/blob/main/docs/models.md), and [`artifact rules`](https://github.com/google-research/ple/blob/main/docs/artifacts.md) before changing evaluation or submission assumptions.
