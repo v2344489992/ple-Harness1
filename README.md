@@ -35,6 +35,8 @@ The current `submission.yaml` selects `google-cloud/gpt-oss-120b`, which is elig
 
 The kit passes model settings into the container; the harness does not read a repository `.env` file. Keep credentials in an external env file used with `--env-file`. To try another local provider, temporarily set its `model_api` in `submission.yaml` and use the matching key variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, or `MODEL_API_KEY` for OpenAI-compatible services). Restore a supported `google-cloud/<id>` entry before final evaluation. Do not commit keys or put them in `submission.yaml`.
 
+For host-mode debugging with NVIDIA NIM, set `model_api` to an `openai-compatible/<model>` identifier. `MODEL_BASE_URL` or `OPENAI_BASE_URL` takes precedence; otherwise, `NVIDIA_BASE_URL` is used, or NIM's `https://integrate.api.nvidia.com/v1` default when the external local key file contains `NVIDIA_KEY`. If `MODEL_API_KEY` and `OPENAI_API_KEY` are unset, `config.py` can read `NVIDIA_KEY` from `~/.config/ple/key.json` (or the path in `PLE_LOCAL_KEYS_FILE`). Keep that file outside the repository. This fallback is for local host runs; `kit check` and `eval/run.py` run the harness in a container, so pass `MODEL_API_KEY` through an external `--env-file` instead. Set `HF_TOKEN` in the host environment for access to the gated development dataset.
+
 ## Validate and iterate
 
 Set `ENTRY` to the path of this repository in WSL. Run these commands from `~/src/ple`:
@@ -48,6 +50,8 @@ uv run python -m kit check "$ENTRY" --env-file ~/src/local.env
 `kit check` builds the entry, starts it in Docker, runs smoke checks (including cancellation), and checks its artifacts. Use `--rebuild` after changing build/install configuration. For build or runtime failures, inspect the kit's cache under `~/.cache/pele/`.
 
 The adapter is selected from `MODEL_API`: Anthropic-prefixed models and `google-cloud/claude-*` use Anthropic Messages; Gemini-prefixed models and `google-cloud/gemini-*` use Gemini's native API; OpenAI, OpenAI-compatible, and other Google Cloud models use the existing OpenAI Chat Completions/Responses path. Keep the provider's native key and base URL in the kit-provided environment. The native adapters preserve signed Claude thinking and Gemini thought signatures across tool turns, and normalize usage and retryable API errors for the shared agent loop.
+
+The agent can execute up to eight tool calls concurrently while preserving their response order. It retains a pinned deliverable/facts checklist across compaction, nudges repeated failing tool calls to change strategy, and—when more than four minutes remain beyond the wrap-up margin—runs a deterministic file-format audit followed by a fresh-context review and one possible repair pass.
 
 Then run one known task at a time before attempting the full set:
 

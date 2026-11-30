@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
 
 def model_api() -> str:
@@ -40,7 +42,26 @@ def api_key(family: str) -> str:
   for name in names[family]:
     if os.environ.get(name):
       return os.environ[name]
+  if family == "openai" and model_api().startswith("openai-compatible/"):
+    return _local_nvidia_key() or "none"
   return "none"
+
+
+def _local_nvidia_key() -> str:
+  """Reads NVIDIA_KEY from the user's external local key file, if present."""
+  path = Path(
+      os.environ.get("PLE_LOCAL_KEYS_FILE", "~/.config/ple/key.json")
+  ).expanduser()
+  try:
+    keys = json.loads(path.read_text(encoding="utf-8"))
+  except FileNotFoundError:
+    return ""
+  if not isinstance(keys, dict):
+    raise ValueError(f"Local key file must contain a JSON object: {path}")
+  key = keys.get("NVIDIA_KEY", "")
+  if not isinstance(key, str):
+    raise ValueError(f"NVIDIA_KEY must be a string in local key file: {path}")
+  return key
 
 
 def base_url(family: str) -> str | None:
@@ -51,8 +72,17 @@ def base_url(family: str) -> str | None:
       "openai": None,
   }
   name = names[family]
-  return (
-      os.environ.get("MODEL_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
-      if name is None
-      else os.environ.get(name)
+  if name is not None:
+    return os.environ.get(name)
+  configured = (
+      os.environ.get("MODEL_BASE_URL")
+      or os.environ.get("OPENAI_BASE_URL")
   )
+  if configured or not model_api().startswith("openai-compatible/"):
+    return configured
+  nvidia_url = os.environ.get("NVIDIA_BASE_URL")
+  if nvidia_url:
+    return nvidia_url
+  if _local_nvidia_key():
+    return "https://integrate.api.nvidia.com/v1"
+  return None
