@@ -10,9 +10,27 @@ providers/
   anthropic.py           Claude Messages API, signed-thinking replay, caching
   gemini.py              Gemini generateContent, function tools and signatures
   common.py              Shared provider response and error normalization
+hf_stream.py             Optional Hugging Face dataset record streaming
 submission.yaml          Competition model and container commands
-requirements.txt         OpenAI, Anthropic, Gemini SDKs and websockets
+requirements.txt         Core harness dependencies
+requirements-hf.txt      Optional Hugging Face datasets dependency
 ```
+
+`taskbridge.py` remains the isolated PLE task-protocol layer; the optional
+`hf_stream.py` utility is separate and does not change how evaluation tasks are
+received. It yields Hugging Face dataset records incrementally:
+
+```python
+from hf_stream import stream_dataset
+
+for row in stream_dataset("organization/dataset", split="train"):
+    process(row)
+```
+
+Set `HF_TOKEN` in the environment to access gated or private datasets, or pass
+`token=` to `stream_dataset`. Public datasets can be read without a token.
+Install the optional dependency with `pip install -r requirements-hf.txt`;
+standard harness installs do not include the Hugging Face datasets package.
 
 ## Set up the benchmark
 
