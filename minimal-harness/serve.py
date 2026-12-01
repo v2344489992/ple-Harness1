@@ -20,12 +20,21 @@ COMPACT_AT_TOKENS = int(os.environ.get("COMPACT_AT_TOKENS", "90000"))
 REASONING_EFFORT = os.environ.get("REASONING_EFFORT", "high")
 FINISH_MARGIN_SEC = 180
 
-client = openai.AsyncOpenAI(
-    base_url=os.environ.get("MODEL_BASE_URL") or os.environ.get("OPENAI_BASE_URL"),
-    api_key=os.environ.get("MODEL_API_KEY") or os.environ.get("OPENAI_API_KEY"),
-    max_retries=0,
-    timeout=900,
-)
+_client: openai.AsyncOpenAI | None = None
+
+
+def get_client() -> openai.AsyncOpenAI:
+    """Returns a lazily-initialized OpenAI client (allows import without credentials)."""
+    global _client
+    if _client is None:
+        _client = openai.AsyncOpenAI(
+            base_url=os.environ.get("MODEL_BASE_URL") or os.environ.get("OPENAI_BASE_URL"),
+            api_key=os.environ.get("MODEL_API_KEY") or os.environ.get("OPENAI_API_KEY"),
+            max_retries=0,
+            timeout=900,
+        )
+    return _client
+
 
 SYSTEM = """You are an expert engineer working on a task in a Linux container. Your tools act inside it: bash (it \
 starts in {workdir}), read_file, write_file and edit_file. The container has no internet access.{mcp}
@@ -467,7 +476,7 @@ class Agent:
         reply = Reply()
 
         async def read():
-            stream = await client.chat.completions.create(
+            stream = await get_client().chat.completions.create(
                 model=MODEL,
                 messages=messages,
                 tools=self.tools,
