@@ -24,14 +24,12 @@ _client: openai.AsyncOpenAI | None = None
 
 
 def get_client() -> openai.AsyncOpenAI:
-    """Creates the model client when the first request is made."""
+    """Returns a lazily-initialized OpenAI client (allows import without credentials)."""
     global _client
     if _client is None:
-        base_url = os.environ.get("MODEL_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
-        api_key = os.environ.get("MODEL_API_KEY") or os.environ.get("OPENAI_API_KEY")
         _client = openai.AsyncOpenAI(
-            base_url=base_url,
-            api_key=api_key,
+            base_url=os.environ.get("MODEL_BASE_URL") or os.environ.get("OPENAI_BASE_URL"),
+            api_key=os.environ.get("MODEL_API_KEY") or os.environ.get("OPENAI_API_KEY"),
             max_retries=0,
             timeout=900,
         )
