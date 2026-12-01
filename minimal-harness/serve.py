@@ -441,8 +441,10 @@ class Agent:
                 if exc.status_code not in (408, 409, 429) and exc.status_code < 500:
                     raise
                 failure = exc
+                await self.session.log(f"model call failed (status {exc.status_code}): {exc}")
             except (openai.APIError, StreamCut) as exc:
                 failure = exc
+                await self.session.log(f"model call failed: {exc}")
 
             wait = next(waits, None)
             if wait is None:
