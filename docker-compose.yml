@@ -1,0 +1,55 @@
+# Docker Compose for local PLE harness development and testing
+# This allows running the harness container with MCP servers locally
+
+version: '3.8'
+
+services:
+  # Main harness service
+  harness:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ple-harness
+    environment:
+      - MODEL_API=openai-compatible/gpt-oss-120b
+      - MODEL_BASE_URL=${MODEL_BASE_URL:-https://llm.example.org/v1}
+      - MODEL_API_KEY=${MODEL_API_KEY:-}
+      - MODEL_NAME=${MODEL_NAME:-gpt-oss-120b}
+      - COMPACT_AT_TOKENS=90000
+      - MAX_OUTPUT_TOKENS=32000
+      - REASONING_EFFORT=high
+      - PYTHONUNBUFFERED=1
+    ports:
+      - "8765:8765"
+    volumes:
+      - ./:/app:ro
+    networks:
+      - ple-network
+    restart: unless-stopped
+
+  # Example MCP server (OpenProject) - replace with actual MCP server
+  # Uncomment and configure as needed
+  # mcp-openproject:
+  #   image: ghcr.io/openproject/mcp:latest
+  #   container_name: mcp-openproject
+  #   environment:
+  #     - OPENPROJECT_URL=${OPENPROJECT_URL:-http://localhost:8080}
+  #     - OPENPROJECT_API_KEY=${OPENPROJECT_API_KEY:-}
+  #   ports:
+  #     - "8000:8000"
+  #   networks:
+  #     - ple-network
+
+  # Example MCP server (Word) - replace with actual MCP server
+  # mcp-word:
+  #   image: ghcr.io/microsoft/mcp-word:latest
+  #   container_name: mcp-word
+  #   ports:
+  #     - "8001:8000"
+  #   networks:
+  #     - ple-network
+
+networks:
+  ple-network:
+    driver: bridge
+    name: ple-network
