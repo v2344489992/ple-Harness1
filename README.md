@@ -14,6 +14,12 @@ hf_stream.py             Optional Hugging Face dataset record streaming
 submission.yaml          Competition model and container commands
 requirements.txt         Core harness dependencies
 requirements-hf.txt      Optional Hugging Face datasets dependency
+Dockerfile               Docker image for local harness testing
+docker-compose.yml       Docker Compose for harness + MCP servers
+test_local.py            Local test script for Docker-based testing
+Makefile                 Common Docker operations
+MCP_GUIDE.md             MCP access and integration guide
+.env.example             Example environment variables
 ```
 
 `taskbridge.py` remains the isolated PLE task-protocol layer; the optional
@@ -91,3 +97,64 @@ Commit the final harness and generated `artifacts/` together. Re-run `uv run pyt
 - Stream model output, respect `limits.agent_timeout_sec`, and avoid retrying invalid (`400`) requests. The sample already implements streaming, retries, and context management.
 - Use only tools that execute inside the task container; provider-hosted tools are not allowed by the competition rules.
 - Read the current PLE [`evaluation guide`](https://github.com/google-research/ple/blob/main/eval/README.md), [`model guide`](https://github.com/google-research/ple/blob/main/docs/models.md), and [`artifact rules`](https://github.com/google-research/ple/blob/main/docs/artifacts.md) before changing evaluation or submission assumptions.
+
+## Local Development with Docker
+
+This repository includes Docker support for local testing without the full PLE kit:
+
+### Quick Start
+
+```bash
+# Copy environment template and configure
+cp .env.example .env
+# Edit .env with your MODEL_BASE_URL and MODEL_API_KEY
+
+# Build and start harness
+make build
+make up
+
+# Run a test task
+make test
+
+# View logs
+make logs
+
+# Stop when done
+make down
+```
+
+### Using MCP Servers Locally
+
+The harness supports MCP (Model Context Protocol) servers through the PLE task protocol. See [MCP_GUIDE.md](MCP_GUIDE.md) for details.
+
+To add MCP servers for local testing, uncomment and configure them in `docker-compose.yml`:
+
+```yaml
+services:
+  mcp-openproject:
+    image: ghcr.io/openproject/mcp:latest
+    environment:
+      - OPENPROJECT_URL=http://host.docker.internal:8080
+      - OPENPROJECT_API_KEY=${OPENPROJECT_API_KEY}
+    networks:
+      - ple-network
+```
+
+Then start with:
+```bash
+docker compose up -d mcp-openproject
+make up
+```
+
+### Running Tests
+
+```bash
+# Basic test
+python test_local.py --task "List files in /app"
+
+# Custom model
+python test_local.py --task "Your task" --model "openai-compatible/gpt-4o" --base-url "https://api.openai.com/v1" --api-key "sk-..."
+
+# Keep containers running for debugging
+python test_local.py --task "Your task" --no-cleanup
+```
