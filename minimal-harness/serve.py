@@ -31,7 +31,7 @@ def get_client() -> openai.AsyncOpenAI:
             base_url=os.environ.get("MODEL_BASE_URL") or os.environ.get("OPENAI_BASE_URL"),
             api_key=os.environ.get("MODEL_API_KEY") or os.environ.get("OPENAI_API_KEY"),
             max_retries=0,
-            timeout=900,
+            timeout=1800,
         )
     return _client
 
