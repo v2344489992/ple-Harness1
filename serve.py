@@ -12,14 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tool-calling harness for any OpenAI-compatible model endpoint.
+"""Tool-calling harness for OpenAI-compatible, Anthropic, and Gemini models.
 
-Connects to `MODEL_BASE_URL` using `MODEL_API_KEY` and `MODEL_NAME`. The model
-works in the task container through four built-in tools (`bash`, `read_file`,
-`write_file`, `edit_file`) plus the task's own MCP tools, and finishes when it
-provides a complete answer without calling a tool. That answer becomes the final
-message. Calls go to the Chat Completions API, or to the Responses API for
-OpenAI's GPT-6 models (`RESPONSES_MODELS`).
+Routes native Anthropic and Gemini models through their provider APIs, and
+OpenAI-compatible models through `MODEL_BASE_URL` with `MODEL_API_KEY`. Every
+provider uses the same built-in tools and task MCP tools. OpenAI GPT-6 models
+use the Responses API (`RESPONSES_MODELS`).
 
 Optional environment variables: `MAX_OUTPUT_TOKENS` (default `32000`),
 `COMPACT_AT_TOKENS` (default `150000`), and `REASONING_EFFORT` (default `max`

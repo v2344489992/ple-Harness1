@@ -9,6 +9,8 @@ The PLE harness includes built-in support for MCP servers through the task proto
 3. **MCP Client**: The `MCPClient` class in `taskbridge.py` provides a JSON-RPC client for MCP servers
 4. **Tool Integration**: The `serve.py` integrates MCP tools as `mcp_find` and `mcp_call` functions
 
+The main harness shares MCP discovery and dispatch across OpenAI-compatible endpoints (including custom and local models), Anthropic, and Gemini. Provider adapters translate the same function tools and results to each API.
+
 ## Architecture
 
 ```

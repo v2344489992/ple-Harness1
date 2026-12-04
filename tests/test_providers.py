@@ -7,7 +7,9 @@ from unittest import mock
 import config
 import serve
 from providers.anthropic import _messages as anthropic_messages
+from providers.anthropic import _tools as anthropic_tools
 from providers.gemini import _contents as gemini_contents
+from providers.gemini import _tools as gemini_tools
 
 
 class FakeSession:
@@ -126,9 +128,85 @@ class NativeHistoryConversionTest(unittest.TestCase):
     )
 
 
+class NativeToolDeclarationTest(unittest.TestCase):
+  def test_mcp_functions_are_declared_for_native_providers(self):
+    functions = [
+        {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": f"Call {name}",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                },
+            },
+        }
+        for name in ("mcp_find", "mcp_call", "docs__search")
+    ]
+
+    anthropic = anthropic_tools(functions)
+    self.assertEqual(
+        [tool["name"] for tool in anthropic],
+        ["mcp_find", "mcp_call", "docs__search"],
+    )
+    self.assertEqual(
+        anthropic[0]["input_schema"], functions[0]["function"]["parameters"]
+    )
+
+    gemini = gemini_tools(functions)
+    declarations = gemini[0]["function_declarations"]
+    self.assertEqual(
+        [tool["name"] for tool in declarations],
+        ["mcp_find", "mcp_call", "docs__search"],
+    )
+    self.assertEqual(
+        declarations[1]["parameters"],
+        functions[1]["function"]["parameters"],
+    )
+
+
 class AgentToolStateTest(unittest.IsolatedAsyncioTestCase):
   async def asyncSetUp(self):
     self.agent = serve.Agent(FakeSession())
+
+  async def test_agent_registers_and_dispatches_mcp_tools(self):
+    class FakeMCPServer:
+      name = "docs"
+      tools = [{
+          "name": "search",
+          "description": "Search docs",
+          "inputSchema": {
+              "type": "object",
+              "properties": {"query": {"type": "string"}},
+          },
+      }]
+
+      def __init__(self, session, spec):
+        del session
+        self.name = spec["name"]
+
+      async def start(self):
+        pass
+
+      async def call(self, name, arguments):
+        return f"{name}: {arguments['query']}"
+
+    self.agent.session.mcp_servers = [{
+        "name": "docs",
+        "url": "https://mcp.example.test/",
+    }]
+    with mock.patch.object(serve, "MCPServer", FakeMCPServer):
+      prompt = await self.agent.connect_mcp()
+      result = await self.agent.run_tool("docs__search", {"query": "PLE"})
+
+    self.assertEqual(prompt, serve.MCP_DIRECT)
+    self.assertEqual(result, "search: PLE")
+    self.assertTrue(any(
+        tool["function"]["name"] == "docs__search"
+        for tool in self.agent.tools
+    ))
 
   async def test_save_plan_keeps_notes_for_compaction(self):
     result = await self.agent.run_tool("save_plan", {
