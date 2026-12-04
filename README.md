@@ -18,7 +18,7 @@ Dockerfile               Docker image for local harness testing
 docker-compose.yml       Docker Compose for harness + MCP servers
 test_local.py            Local test script for Docker-based testing
 ple-harness-research.ipynb
-                          Research notebook using the Kaggle-to-VM PLE workflow
+                          API inference and optional Kaggle-to-VM PLE evaluation
 ple-kaggle-vm-runner.ipynb
                           Standalone Kaggle SSH controller for Docker/PLE evaluation
 Makefile                 Common Docker operations
