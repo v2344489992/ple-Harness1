@@ -163,13 +163,11 @@ async def solve(session: Session):
 
 ### Standalone Kaggle notebooks
 
-The Kaggle notebooks download task files and static `task.toml` metadata; they
-do not connect to a live PLE task session. PLE sends MCP endpoint URLs in the
-live task message, and those endpoints are reachable only from inside that
-task container. Static metadata may list MCP servers without URLs, so the
-notebooks cannot discover or call those servers from a standalone Kaggle run.
-Use the live PLE task/evaluator environment for MCP tools and grading; otherwise
-the notebooks correctly continue in inference-only mode and must not report
+The Kaggle notebooks download `task.toml` and `environment/tools/mcp.json` and
+parse their HTTP MCP endpoint declarations. They do not start PLE task
+containers, so container-local URLs may not be reachable from Kaggle. The
+harness attempts to connect to discovered endpoints and reports failures;
+without reachable MCP services, the run is inference-only and must not report
 checks as passed.
 
 ## Troubleshooting
