@@ -161,6 +161,17 @@ async def solve(session: Session):
    python test_local.py --task "List available MCP tools using mcp_find"
    ```
 
+### Standalone Kaggle notebooks
+
+The Kaggle notebooks download task files and static `task.toml` metadata; they
+do not connect to a live PLE task session. PLE sends MCP endpoint URLs in the
+live task message, and those endpoints are reachable only from inside that
+task container. Static metadata may list MCP servers without URLs, so the
+notebooks cannot discover or call those servers from a standalone Kaggle run.
+Use the live PLE task/evaluator environment for MCP tools and grading; otherwise
+the notebooks correctly continue in inference-only mode and must not report
+checks as passed.
+
 ## Troubleshooting
 
 ### MCP Server Not Accessible
