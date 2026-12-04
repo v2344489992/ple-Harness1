@@ -170,12 +170,17 @@ Docker socket or daemon to the public internet.
 
 Set the repository URL and pushed ref in the notebook, then run its preflight,
 `kit check`, and pilot cells in order. The full evaluation cell is opt-in and
-only launches after a successful pilot. Jobs run in detached `tmux` sessions
-so they survive Kaggle disconnects. The env file is transferred with mode 600
-outside the git checkouts, and `kit artifacts` runs on the VM before retrieval.
+only launches after a successful pilot; it omits `--tasks` to run the full dev
+set through `eval/run.py`. Optional cells also support
+`eval/run.py --regrade` for an existing run and `eval/run.py --artifacts` for
+official artifact grading. Jobs run in detached `tmux` sessions so they
+survive Kaggle disconnects. The env file is transferred with mode 600 outside
+the git checkouts, and `kit artifacts` runs on the VM before retrieval.
 Kaggle Internet access must be enabled for SSH and repository access. This
 workflow does not make Kaggle's direct notebook MCP attempts reachable; it runs
-the official evaluator and its task containers on the VM instead.
+the official evaluator and its task containers on the VM instead. A direct
+Kaggle run that reports “inference only” is not an official PLEBench grade;
+use the `eval/run.py` cells for official checks and grading.
 
 ### Running Tests
 
