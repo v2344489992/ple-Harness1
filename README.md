@@ -17,6 +17,10 @@ requirements-hf.txt      Optional Hugging Face datasets dependency
 Dockerfile               Docker image for local harness testing
 docker-compose.yml       Docker Compose for harness + MCP servers
 test_local.py            Local test script for Docker-based testing
+ple-harness-research.ipynb
+                          Research notebook using the Kaggle-to-VM PLE workflow
+ple-kaggle-vm-runner.ipynb
+                          Standalone Kaggle SSH controller for Docker/PLE evaluation
 Makefile                 Common Docker operations
 MCP_GUIDE.md             MCP access and integration guide
 .env.example             Example environment variables
@@ -145,6 +149,33 @@ Then start with:
 docker compose up -d mcp-openproject
 make up
 ```
+
+### Running PLE evaluation from Kaggle
+
+Kaggle should act as an SSH controller, not as the Docker host. The
+The `ple-harness-research.ipynb` and `ple-kaggle-vm-runner.ipynb` notebooks
+run Docker, Harbor, `kit check`, and `eval/run.py` on a Linux VM you control,
+then pull run outputs back to `/kaggle/working`. This keeps Docker Compose networking, dynamic localhost
+ports, and host-path mounts on the same machine; setting `DOCKER_HOST=ssh://...`
+in Kaggle does not make those VM-local ports or paths local to Kaggle.
+
+Provision the VM with Docker Engine and Compose v2, `uv`, Harbor 0.20.0 with
+WebSocket support, `git`, `tmux`, and the PLE repository. Configure Kaggle
+Secrets for `VM_HOST`, `VM_USER`, `VM_SSH_KEY`, `VM_KNOWN_HOSTS`, `HF_TOKEN`,
+`MODEL_PROXY_URL`, and `MODEL_PROXY_KEY`. Add `JUDGE_BASE_URL` and
+`JUDGE_API_KEY` when needed. `VM_KNOWN_HOSTS` must contain the VM's
+independently verified host-key entry; the notebook enforces strict host-key
+checking. Use a dedicated, least-privilege SSH account and do not expose the
+Docker socket or daemon to the public internet.
+
+Set the repository URL and pushed ref in the notebook, then run its preflight,
+`kit check`, and pilot cells in order. The full evaluation cell is opt-in and
+only launches after a successful pilot. Jobs run in detached `tmux` sessions
+so they survive Kaggle disconnects. The env file is transferred with mode 600
+outside the git checkouts, and `kit artifacts` runs on the VM before retrieval.
+Kaggle Internet access must be enabled for SSH and repository access. This
+workflow does not make Kaggle's direct notebook MCP attempts reachable; it runs
+the official evaluator and its task containers on the VM instead.
 
 ### Running Tests
 
